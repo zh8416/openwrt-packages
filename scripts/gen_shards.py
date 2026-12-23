@@ -7,6 +7,8 @@ import os
 import re
 
 EXCLUDE = {"base-files", "kernel", "toolchain", "linux-libc-headers", "libc", "libgcc"}
+# GitHub SDK has no kernel build tree; llvm host-compile also exceeds 6h Actions limit
+EXCLUDE_PKGS = {"feeds/video/llvm"}
 HEAVY = (
     "rust", "golang", "llvm", "clang", "qt6", "qt5", "mariadb", "icu",
     "boost", "glib2", "node", "python3", "php", "gcc", "binutils",
@@ -48,7 +50,7 @@ def discover(root=".", scope="all"):
             if scope == "extras":
                 if not rel.startswith("feeds/smpackage/") and not rel.startswith("feeds/honk/"):
                     continue
-            if rel in seen:
+            if rel in seen or rel in EXCLUDE_PKGS:
                 continue
             seen.add(rel)
             result.append(rel)
