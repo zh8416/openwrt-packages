@@ -15,18 +15,30 @@ SITES = [
 CAT_DESC = {
     "base": "基础系统组件、核心库与常用工具",
     "luci": "LuCI Web 管理界面与插件",
-    "packages": "官方扩展软件包（工具、服务、开发库）",
+    "packages": "核心系统包与官方扩展软件包（工具、服务、开发库）",
     "routing": "路由协议与网络工具",
     "telephony": "语音与电话相关组件",
     "video": "图形、音视频与显示相关组件",
     "kenzok8": "第三方插件（kenzok8/small-package、honk）",
 }
 
-REPOSITORIES = "\n".join(
-    "https://zh8416.github.io/%s/%s/%s" % (repo, ARCH, cat)
-    for scope, repo, _ in SITES
-    for cat in (["packages"] if scope == "packages" else ["kenzok8"] if scope == "extras" else ["base", "luci", "routing", "telephony", "video"])
-)
+SITE_CATS = {
+    "packages": ["packages"],
+    "others": ["base", "luci", "packages", "routing", "telephony", "video"],
+    "extras": ["kenzok8"],
+}
+
+
+def build_repositories(scope, discovered_cats=None):
+    """Build apk repository lines from actual categories, so no category is missed."""
+    lines = []
+    for s, repo, _ in SITES:
+        cats = list(SITE_CATS.get(s, []))
+        if s == scope and discovered_cats:
+            cats.extend(discovered_cats)
+        for cat in sorted(set(cats)):
+            lines.append("https://zh8416.github.io/%s/%s/%s" % (repo, ARCH, cat))
+    return "\n".join(lines)
 
 
 def main():
@@ -64,6 +76,7 @@ def main():
                 "index": "%s/%s/packages.adb" % (args.arch, cat),
             })
     all_pkgs.sort()
+    REPOSITORIES = build_repositories(args.scope, [c["cat"] for c in cats])
 
     site_cards = []
     for scope, repo, desc in SITES:
