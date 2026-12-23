@@ -82,6 +82,12 @@ def main():
     )
 
     payload = json.dumps(all_pkgs, ensure_ascii=False, separators=(",", ":"))
+    trim_note = (
+        "单站受 GitHub Pages 1GB 限制：本页 Packages 站点仅收录 ≤20MB 的 apk，"
+        "完整产物（含大包）保存在 Actions 常规 artifact 中，保留 30 天；"
+        if args.scope == "packages"
+        else "本站点未做单包体积裁剪；"
+    ) + "内核模块 kmod 需完整内核构建树，GitHub 侧仅发布用户态包。"
     page = """<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -156,7 +162,7 @@ button:hover{border-color:var(--accent);color:var(--accent)}
 <div class="footer">
 <div>构建仓库：<code>%s</code> · 构建时间：%s</div>
 <div>架构：<code>%s</code> · 源码基线：<code>zh8416/openwrt@d86a0a440cdbdf43da5c80386f7d2a2165be3424</code></div>
-<div>单站受 GitHub Pages 1GB 限制：本页 Packages 站点仅收录 ≤20MB 的 apk，完整产物（含大包）保存在 Actions 常规 artifact 中，保留 30 天；内核模块 kmod 由 SDK 之外的完整内核构建树提供，GitHub 侧仅发布用户态包。</div>
+<div>%s</div>
 </div>
 </div>
 <script>
@@ -189,6 +195,7 @@ render();
         html.escape(args.repository),
         html.escape(args.built_at or "-"),
         html.escape(args.arch),
+        trim_note,
         payload,
     )
 
