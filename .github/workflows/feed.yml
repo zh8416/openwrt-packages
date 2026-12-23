@@ -338,6 +338,9 @@ jobs:
                   --allow-untrusted --sign "$TOP/private-key.pem" --output packages.adb *.apk )
             done
           fi
+          python3 scripts/gen_index.py --site site --arch "${ARCH}" \
+            --scope "${FEED_SCOPE}" --repository "${GITHUB_REPOSITORY}" \
+            --built-at "$(date -u +'%Y-%m-%d %H:%M UTC')"
           touch site/.nojekyll
           size_mb=$(du -sm site | cut -f1)
           echo "PAGES_SITE_MB=${size_mb}"
