@@ -1,0 +1,307 @@
+name: BE7000 a73 apk feed - packages
+
+on:
+  workflow_dispatch:
+    inputs:
+      shards:
+        description: 'Parallel build shards'
+        required: true
+        default: '4'
+        type: choice
+        options: ['4', '6', '2', '1']
+  schedule:
+    - cron: '0 18 * * *'
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+env:
+  TZ: Asia/Shanghai
+  FEED_SCOPE: packages
+  FEED_CATEGORY: packages
+  ARCH: aarch64_cortex-a73
+  SOURCE_REPO: zh8416/openwrt
+  SOURCE_REF: d86a0a440cdbdf43da5c80386f7d2a2165be3424
+  SDK_URL: https://downloads.openwrt.org/snapshots/targets/qualcommbe/ipq95xx/openwrt-sdk-qualcommbe-ipq95xx_gcc-15.3.0_musl.Linux-x86_64.tar.zst
+  SDK_SHA: 049dcd706b9f994ece5519c30820267537326df3bf70ab6d0bdfd3c30e87d53a
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      matrix: ${{ steps.gen.outputs.matrix }}
+    steps:
+      - name: Checkout feed repo
+        uses: actions/checkout@v4
+
+      - name: Download pinned source tree
+        run: |
+          set -e
+          curl -fsSL --retry 3 -o src.tar.gz \
+            "https://github.com/${SOURCE_REPO}/archive/${SOURCE_REF}.tar.gz"
+          mkdir -p src
+          tar -xzf src.tar.gz -C src --strip-components=1
+          rm -f src.tar.gz
+          cd src
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Generate shards
+        id: gen
+        run: |
+          python3 scripts/gen_shards.py --root src --scope "$FEED_SCOPE" \
+            --shards "${{ inputs.shards || '4' }}" --out-dir shards
+          echo "matrix=$(cat shards/matrix.json)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload shard lists
+        uses: actions/upload-artifact@v4
+        with:
+          name: shard-lists
+          path: shards/
+          retention-days: 7
+
+  build:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    name: Build shard ${{ matrix.shard }} (${{ matrix.count }} pkgs)
+    env:
+      SHARD: ${{ matrix.shard }}
+    steps:
+      - name: Checkout feed repo
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        uses: coder-xiaomo/free-disk-space@main
+        with:
+          tool-cache: false
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
+      - name: Install build dependencies
+        run: |
+          sudo -E apt-get -qq update
+          sudo -E apt-get -qq install -y build-essential libncurses-dev zlib1g-dev \
+            gawk git gettext libssl-dev xsltproc rsync wget unzip python3 \
+            libelf-dev libgmp3-dev libmpc-dev bc autopoint upx dwarves ccache zstd
+          sudo -E apt-get -qq autoremove --purge
+          sudo -E apt-get -qq clean
+
+      - name: Restore SDK cache
+        id: sdk-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: sdk.tar.zst
+          key: openwrt-sdk-qualcommbe-ipq95xx-${{ env.SDK_SHA }}
+
+      - name: Download OpenWrt SDK
+        run: |
+          set -e
+          if [ -s sdk.tar.zst ] && [ "$(sha256sum sdk.tar.zst | awk '{print $1}')" = "${SDK_SHA}" ]; then
+            echo "SDK cache hit and verified"
+          else
+            rm -f sdk.tar.zst
+            curl -fsSL --retry 3 --connect-timeout 10 -o sdk.tar.zst "${SDK_URL}"
+            echo "${SDK_SHA}  sdk.tar.zst" | sha256sum -c -
+          fi
+
+      - name: Save SDK cache
+        if: steps.sdk-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: sdk.tar.zst
+          key: openwrt-sdk-qualcommbe-ipq95xx-${{ env.SDK_SHA }}
+
+      - name: Prepare source + SDK + large dirs on /mnt
+        run: |
+          set -e
+          curl -fsSL --retry 3 -o src.tar.gz \
+            "https://github.com/${SOURCE_REPO}/archive/${SOURCE_REF}.tar.gz"
+          mkdir -p openwrt
+          tar -xzf src.tar.gz -C openwrt --strip-components=1
+          rm -f src.tar.gz
+          sudo mkdir -p -m 777 /mnt/openwrt/build_dir /mnt/openwrt/staging_dir /mnt/openwrt/dl
+          ln -sfn /mnt/openwrt/build_dir openwrt/build_dir
+          ln -sfn /mnt/openwrt/staging_dir openwrt/staging_dir
+          ln -sfn /mnt/openwrt/dl openwrt/dl
+          mkdir -p sdk_extract
+          tar -I zstd -xf sdk.tar.zst -C sdk_extract
+          cp -r sdk_extract/openwrt-sdk-*/staging_dir/. openwrt/staging_dir/
+          cp -r sdk_extract/openwrt-sdk-*/build_dir/. openwrt/build_dir/
+          rm -rf sdk_extract sdk.tar.zst
+          # Official ipq95xx SDK ships a53 toolchain; mirror aarch64 toolchain/sysroot to a73
+          rm -rf /mnt/openwrt/staging_dir/toolchain-aarch64_cortex-a73_gcc-15.3.0_musl
+          cp -r /mnt/openwrt/staging_dir/toolchain-aarch64_cortex-a53_gcc-15.3.0_musl /mnt/openwrt/staging_dir/toolchain-aarch64_cortex-a73_gcc-15.3.0_musl
+          cp -r /mnt/openwrt/staging_dir/target-aarch64_cortex-a53_musl /mnt/openwrt/staging_dir/target-aarch64_cortex-a73_musl
+          cp -r /mnt/openwrt/build_dir/target-aarch64_cortex-a53_musl /mnt/openwrt/build_dir/target-aarch64_cortex-a73_musl
+          cp configs/be7000-a73.config openwrt/.config
+          printf '%s\n' '${{ secrets.APK_PRIVATE_KEY }}' > openwrt/private-key.pem
+          chmod 600 openwrt/private-key.pem
+          cd openwrt
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+          make defconfig
+          df -hT / /mnt
+
+      - name: Configure ccache
+        run: |
+          mkdir -p .ccache
+          cat > .ccache/ccache.conf <<'EOF'
+          max_size = 1.5G
+          compiler_check = %compiler% -dumpmachine; %compiler% -dumpversion
+          hash_dir = false
+          sloppiness = file_macro,locale,time_macros,include_file_mtime,include_file_ctime
+          EOF
+          echo "CCACHE_DIR=${GITHUB_WORKSPACE}/.ccache" >> $GITHUB_ENV
+
+      - name: Download shard list
+        uses: actions/download-artifact@v4
+        with:
+          name: shard-lists
+          path: shard-lists
+
+      - name: Compile shard packages
+        run: |
+          set +e
+          cd openwrt
+          n=0
+          fail=0
+          while IFS= read -r pkg; do
+            [ -z "$pkg" ] && continue
+            n=$((n+1))
+            echo "=== [shard ${SHARD} ${n}/${{ matrix.count }}] $pkg ==="
+            make "package/${pkg}/compile" -j$(nproc) >/tmp/build_${SHARD}.log 2>&1
+            rc=$?
+            if [ "$rc" -ne 0 ]; then
+              fail=$((fail+1))
+              echo "::warning::FAILED $pkg (rc=$rc)"
+              tail -15 /tmp/build_${SHARD}.log
+            fi
+            if [ $((n % 12)) -eq 0 ]; then
+              echo "--- progress ${n}/${{ matrix.count }} fail=${fail} ---"
+              avail=$(df -P /mnt | awk 'NR==2{print $4}')
+              if [ "${avail:-99999999}" -lt 15000000 ]; then
+                find /mnt/openwrt/build_dir/target-* -maxdepth 1 -mindepth 1 -mmin +15 -exec rm -rf {} + 2>/dev/null || true
+                rm -rf tmp/go-build 2>/dev/null || true
+              fi
+            fi
+          done < "../shard-lists/shard-${SHARD}.txt"
+          echo "SHARD_SUMMARY shard=${SHARD} built=${n} failed=${fail}"
+          ccache -s || true
+          if [ "$n" -gt 0 ] && [ "$fail" -gt $((n * 9 / 10)) ]; then
+            echo "::error::Shard ${SHARD} failure rate ${fail}/${n} exceeds 90%, aborting"
+            exit 1
+          fi
+
+      - name: Upload shard apk archive
+        if: always()
+        run: |
+          mkdir -p out
+          if [ -d "openwrt/bin/packages/${ARCH}" ]; then
+            tar -I zstd -cf "out/shard-${SHARD}.tar.zst" -C "openwrt/bin/packages/${ARCH}" .
+            ls -lh "out/shard-${SHARD}.tar.zst"
+          else
+            echo "No apk output for shard ${SHARD}"
+          fi
+
+      - name: Upload shard artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-shard-${{ matrix.shard }}
+          path: out/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  merge:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout feed repo
+        uses: actions/checkout@v4
+
+      - name: Download all shards
+        uses: actions/download-artifact@v4
+        with:
+          pattern: apk-shard-*
+          path: shards
+          merge-multiple: false
+
+      - name: Restore SDK cache
+        uses: actions/cache/restore@v4
+        with:
+          path: sdk.tar.zst
+          key: openwrt-sdk-qualcommbe-ipq95xx-${{ env.SDK_SHA }}
+
+      - name: Merge and generate apk indexes
+        run: |
+          set -e
+          mkdir -p feed/${ARCH} sdk_extract
+          for f in shards/apk-shard-*/*.tar.zst; do
+            [ -f "$f" ] || continue
+            tar -I zstd -xf "$f" -C "feed/${ARCH}"
+          done
+          mkdir -p "feed/${ARCH}/packages"
+          find "feed/${ARCH}" -mindepth 2 -maxdepth 2 -name '*.apk' -exec mv -t "feed/${ARCH}/packages" {} +
+          find "feed/${ARCH}" -mindepth 1 -maxdepth 1 -type d ! -name 'packages' -empty -delete
+
+          tar -I zstd -xf sdk.tar.zst -C sdk_extract
+          APK="$PWD/$(echo sdk_extract/openwrt-sdk-*/staging_dir/host/bin/apk)"
+          TOP="$PWD"
+          printf '%s\n' '${{ secrets.APK_PRIVATE_KEY }}' > private-key.pem
+          cp configs/be7000-a73-public-key.pem public-key.pem
+          chmod 600 private-key.pem
+          for d in feed/${ARCH}/*/; do
+            [ -d "$d" ] || continue
+            ( cd "$d" && ls *.apk >/dev/null 2>&1 ) || continue
+            ( cd "$d" && "$APK" mkndx --root "$TOP" --keys-dir "$TOP" \
+                --allow-untrusted --sign "$TOP/private-key.pem" --output packages.adb *.apk )
+          done
+          APK_COUNT=$(find feed/${ARCH} -name '*.apk' | wc -l)
+          echo "APK_COUNT=${APK_COUNT}"
+          du -sh feed/${ARCH}
+          if [ "$APK_COUNT" -eq 0 ]; then
+            echo "::error::No apk produced from all shards"
+            exit 1
+          fi
+
+      - name: Prepare Pages site
+        run: |
+          set -e
+          mkdir -p site
+          cp -a feed/. site/
+          touch site/.nojekyll
+          size_mb=$(du -sm site | cut -f1)
+          echo "PAGES_SITE_MB=${size_mb}"
+          if [ "$size_mb" -gt 1000 ]; then
+            echo "::error::Pages site ${size_mb}MB exceeds GitHub Pages 1GB limit"
+            exit 1
+          fi
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
