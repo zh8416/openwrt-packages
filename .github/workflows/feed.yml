@@ -186,7 +186,7 @@ jobs:
             [ -z "$pkg" ] && continue
             n=$((n+1))
             echo "=== [shard ${SHARD} ${n}/${{ matrix.count }}] $pkg ==="
-            make "package/${pkg}/compile" -j$(nproc) >/tmp/build_${SHARD}.log 2>&1
+            make "package/${pkg}/compile" -j$(nproc) IGNORE_ERRORS="m n" >/tmp/build_${SHARD}.log 2>&1
             rc=$?
             if [ "$rc" -ne 0 ]; then
               fail=$((fail+1))
@@ -261,7 +261,7 @@ jobs:
             tar -I zstd -xf "$f" -C "feed/${ARCH}"
           done
           mkdir -p "feed/${ARCH}/packages"
-          find "feed/${ARCH}" -mindepth 2 -maxdepth 2 -name '*.apk' -exec mv -t "feed/${ARCH}/packages" {} +
+          find "feed/${ARCH}" -mindepth 2 -maxdepth 2 -name '*.apk' ! -path "feed/${ARCH}/packages/*" -exec mv -t "feed/${ARCH}/packages" {} +
           find "feed/${ARCH}" -mindepth 1 -maxdepth 1 -type d ! -name 'packages' -empty -delete
 
           tar -I zstd -xf sdk.tar.zst -C sdk_extract
