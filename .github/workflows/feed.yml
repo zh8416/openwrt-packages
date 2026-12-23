@@ -36,6 +36,7 @@ env:
   FEED_SCOPE: packages
   FEED_CATEGORY: packages
   ARCH: aarch64_cortex-a73
+  MAX_PAGES_APK_MB: '20'
   SOURCE_REPO: zh8416/openwrt
   SOURCE_REF: d86a0a440cdbdf43da5c80386f7d2a2165be3424
   SDK_URL: https://downloads.openwrt.org/snapshots/targets/qualcommbe/ipq95xx/openwrt-sdk-qualcommbe-ipq95xx_gcc-15.3.0_musl.Linux-x86_64.tar.zst
@@ -325,6 +326,18 @@ jobs:
           set -e
           mkdir -p site
           cp -a feed/. site/
+          if [ "${MAX_PAGES_APK_MB}" -gt 0 ]; then
+            find site -type f -name '*.apk' -size +"${MAX_PAGES_APK_MB}"M -delete
+            APK="$PWD/$(echo sdk_extract/openwrt-sdk-*/staging_dir/host/bin/apk)"
+            TOP="$PWD"
+            find site -type f -name 'packages.adb' -delete
+            for d in site/${ARCH}/*/; do
+              [ -d "$d" ] || continue
+              ( cd "$d" && ls *.apk >/dev/null 2>&1 ) || continue
+              ( cd "$d" && "$APK" mkndx --root "$TOP" --keys-dir "$TOP" \
+                  --allow-untrusted --sign "$TOP/private-key.pem" --output packages.adb *.apk )
+            done
+          fi
           touch site/.nojekyll
           size_mb=$(du -sm site | cut -f1)
           echo "PAGES_SITE_MB=${size_mb}"
