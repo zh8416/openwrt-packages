@@ -9,6 +9,16 @@ on:
         default: '4'
         type: choice
         options: ['4', '6', '2', '1']
+      merge_only:
+        description: 'Only merge existing shard artifacts (no compile)'
+        required: false
+        default: false
+        type: boolean
+      source_run_id:
+        description: 'Run ID containing apk-shard-* when merge_only=true'
+        required: false
+        default: ''
+        type: string
   schedule:
     - cron: '0 18 * * *'
 
@@ -33,6 +43,7 @@ env:
 
 jobs:
   prepare:
+    if: ${{ inputs.merge_only != true }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     outputs:
@@ -69,6 +80,7 @@ jobs:
 
   build:
     needs: prepare
+    if: ${{ inputs.merge_only != true }}
     runs-on: ubuntu-latest
     timeout-minutes: 360
     strategy:
@@ -229,7 +241,8 @@ jobs:
           if-no-files-found: ignore
 
   merge:
-    needs: build
+    needs: [prepare, build]
+    if: ${{ always() && (inputs.merge_only == true || needs.build.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     environment:
@@ -239,7 +252,20 @@ jobs:
       - name: Checkout feed repo
         uses: actions/checkout@v4
 
-      - name: Download all shards
+      - name: Download shards from source run
+        if: ${{ inputs.merge_only == true }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          rid="${{ inputs.source_run_id }}"
+          if [ -z "$rid" ]; then
+            echo "::error::merge_only requires source_run_id"
+            exit 1
+          fi
+          gh run download "$rid" -R "${{ github.repository }}" -D shards
+      - name: Download current run shards
+        if: ${{ inputs.merge_only != true }}
         uses: actions/download-artifact@v4
         with:
           pattern: apk-shard-*
@@ -252,6 +278,9 @@ jobs:
           path: sdk.tar.zst
           key: openwrt-sdk-qualcommbe-ipq95xx-${{ env.SDK_SHA }}
 
+      - name: Ensure SDK tarball
+        run: |
+          [ -f sdk.tar.zst ] || curl -fsSL --retry 3 -o sdk.tar.zst "${SDK_URL}"
       - name: Merge and generate apk indexes
         run: |
           set -e
